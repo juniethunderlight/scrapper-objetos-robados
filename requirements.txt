@@ -2,4 +2,3 @@ requests
 beautifulsoup4
 xlsxwriter
 selenium
-webdriver-manager

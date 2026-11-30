@@ -1,42 +1,62 @@
-from enum import Enum
-from typing import Literal
+import re
+import sys
+from pathlib import Path
 
 import xlsxwriter
 import wallapop as w
 import ebay as e
-import sys
-import os
-import cgi
-form_inputs = cgi.FieldStorage()
+from selenium.common.exceptions import WebDriverException
+
 
 def main(nombre_producto, codigo_postal, latitud, longitud):
+    nombre_archivo = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", nombre_producto).strip(" .")
+    if not nombre_archivo:
+        nombre_archivo = "busqueda"
 
-    #1.1. DECLARAR VARIABLES
-    id_prod = 1
-    listaProductos = {} #dictionary
-    wb_path = os.path.abspath(os.path.join(os.getcwd(), os.pardir))
-    nombre_workbook = "Resultados de " + nombre_producto + ".xlsx"
-
-    #1.2. WORKBOOK
-    workbook = xlsxwriter.Workbook(os.path.abspath(os.path.join(wb_path, nombre_workbook)))
+    ruta_resultados = Path(__file__).resolve().parents[1] / f"Resultados de {nombre_archivo}.xlsx"
+    workbook = xlsxwriter.Workbook(str(ruta_resultados))
     worksheet = workbook.add_worksheet()
-    worksheet.write('A1', 'ID')
-    worksheet.write('B1', 'Producto')
-    worksheet.write('C1', 'Enlace')
+    worksheet.write("A1", "ID")
+    worksheet.write("B1", "Producto")
+    worksheet.write("C1", "Enlace")
 
-    #2. EJECUTAR WALLAPOP.PY
-    id_prod, listaProductos = w.main(nombre_producto, id_prod, workbook, worksheet, listaProductos, latitud, longitud) #print("------------------------------------------------")
+    id_prod = 1
+    lista_productos = {}
+    try:
+        try:
+            id_prod, lista_productos = w.main(
+                nombre_producto,
+                id_prod,
+                workbook,
+                worksheet,
+                lista_productos,
+                latitud,
+                longitud,
+            )
+        except WebDriverException as error:
+            print(f"No se pudo completar Wallapop: {error}", file=sys.stderr)
+            id_prod = max(lista_productos, default=0) + 1
 
-    #3. EJECUTAR EBAY.PY
-    id_prod, listaProductos = e.main(nombre_producto, id_prod, workbook, worksheet, listaProductos, codigo_postal)
+        id_prod, lista_productos = e.main(
+            nombre_producto,
+            id_prod,
+            workbook,
+            worksheet,
+            lista_productos,
+            codigo_postal,
+        )
+    finally:
+        workbook.close()
 
-    #4. FINALIZAR
-    workbook.close()
-    return listaProductos
+    print(f"Anuncios guardados: {len(lista_productos)}")
+    print(f"Archivo: {ruta_resultados}")
+    return lista_productos
+
 
 if __name__ == "__main__":
-    args = sys.argv
-    # args[0] = current file
-    # args[1] = function name
-    # args[2:] = function args : (*unpacked)
-    globals()[args[1]](*args[2:])
+    if len(sys.argv) != 6 or sys.argv[1] != "main":
+        raise SystemExit(
+            "Uso: python app.py main <producto> <codigo_postal> <latitud> <longitud>"
+        )
+
+    main(*sys.argv[2:])

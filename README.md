@@ -7,6 +7,8 @@
 > **Fecha:** Octubre 2022  
 > **Presentación:** XVI Jornadas Internacionales de la Universidad de Málaga sobre Seguridad, Emergencias y Catástrofes
 
+> **Aviso sobre eBay:** eBay puede bloquear las búsquedas y responder `403 Forbidden`. Cuando ocurra, no se podrán extraer sus anuncios y el Excel contendrá resultados parciales. La ausencia de anuncios de eBay en el archivo no significa que el producto no esté publicado allí; compruébalo directamente en eBay.
+
 ---
 
 ## 📋 1. Introducción
@@ -25,7 +27,7 @@ Dar respuesta a la necesidad de los equipos policiales de localizar y recuperar 
 
 * **Backend / Extracción de datos (Python):**
   * **eBay (web estática):** `requests`, `BeautifulSoup 4` (`bs4`), `xlsxwriter`.
-  * **Wallapop (web dinámica):** `Selenium`, `webdriver-manager` (y soporte para driver nativo de Selenium), `xlsxwriter`.
+  * **Wallapop (web dinámica):** `Selenium` con gestión integrada del controlador de Chrome, `xlsxwriter`.
 * **Aplicación de escritorio (Frontend / Orquestación):**
   * `Electron JS`, `Node.js`, `HTML`, `JSON`.
 
@@ -34,8 +36,8 @@ Dar respuesta a la necesidad de los equipos policiales de localizar y recuperar 
 ## 🌐 3. Webs de venta directa
 
 ### eBay
-* **Naturaleza:** Página con estructura HTML estática y paginación numerada.
-* **Parámetros habituales de consulta:** término de búsqueda (`_nkw`), código postal (`_stpos`), radio/distancia (`_sadis`), preferencia de ubicación (`LH_PrefLoc`), entre otros.
+* **Naturaleza:** página HTML con resultados y paginación.
+* **Consulta:** término de búsqueda y, opcionalmente, código postal y radio.
 
 ### Wallapop
 * **Naturaleza:** Aplicación web dinámica que carga resultados progresivamente mediante desplazamiento (*scroll*) y acciones en interfaz (aceptación de términos/cookies, botones de carga).
@@ -53,10 +55,11 @@ Dar respuesta a la necesidad de los equipos policiales de localizar y recuperar 
     ├── package-lock.json
     ├── main.js                 # Proceso principal de Electron y gestión de subprocesos
     ├── preload.js              # Puente seguro entre interfaz y proceso principal
+    ├── renderer.js             # Formulario, estado y salida de la búsqueda
     ├── index.html              # Formulario de búsqueda (producto, CP, latitud, longitud)
     ├── app.py                  # Orquestador principal en Python (ID, lista y Excel)
     ├── wallapop.py             # Scraper dinámico para Wallapop (Selenium)
-    └── ebay.py                 # Scraper estático para eBay (requests + BeautifulSoup)
+    └── ebay.py                 # Scraper estático de eBay (requests + BeautifulSoup)
 ```
 
 ---
@@ -65,26 +68,27 @@ Dar respuesta a la necesidad de los equipos policiales de localizar y recuperar 
 
 ### Orquestación (`app.py`)
 1. **Inicialización:** recibe `nombreProducto`, `codigoPostal`, `latitud` y `longitud`, inicializa el contador de `ID = 1`, el diccionario `listaProductos` y el libro/hoja de `xlsxwriter`.
-2. **Ejecución de Wallapop:** delega en `wallapop.py` pasando producto, latitud y longitud, y recoge el `ID` actualizado, la lista de productos y las escrituras en la hoja.
+2. **Ejecución de Wallapop:** delega en `wallapop.py` pasando producto, latitud y longitud; extrae los enlaces de anuncios de la página renderizada.
 3. **Ejecución de eBay:** delega en `ebay.py` con el producto y el código postal, acumulando resultados a continuación.
-4. **Finalización:** cierra el libro Excel y devuelve los resultados consolidados.
+4. **Finalización:** cierra el libro Excel incluso si falla un extractor y muestra la ruta del archivo generado.
 
 ### Módulo `wallapop.py`
-1. Construye la URL de búsqueda con palabra clave y coordenadas (`latitude` y `longitude`).
-2. Inicia el navegador con Selenium.
-3. Gestiona interacciones iniciales de la interfaz (aceptación de términos/cookies y botones de carga).
-4. Realiza *scroll* progresivo para cargar todas las tarjetas de productos disponibles.
-5. Lee cada tarjeta, limpia y formatea los datos, construye el enlace (`https://es.wallapop.com/item/...`) y actualiza `ID`, `listaProductos` y la hoja Excel.
+1. Construye la URL de búsqueda codificando el producto y las coordenadas.
+2. Inicia Chrome con Selenium y espera a que se carguen los enlaces de anuncios.
+3. Acepta el aviso de cookies cuando aparece y realiza *scroll* hasta que dejan de cargarse anuncios.
+4. Guarda el título y el enlace directo de cada anuncio, sin reconstruir URLs a partir de la posición de una imagen.
+5. Cierra el navegador al terminar e informa si la web bloquea la solicitud o cambia.
 
 ### Módulo `ebay.py`
-1. Prepara la URL de búsqueda y las cabeceras HTTP.
-2. Descarga y parsea el HTML con `BeautifulSoup`, recorriendo los productos y avanzando por las páginas siguientes si existen.
-3. Si la petición es bloqueada o falla (por ejemplo, `403 Forbidden`), captura la excepción de forma controlada y valida `soup is None` para no interrumpir la ejecución global.
+1. Construye la URL y solicita la página con cabeceras HTTP.
+2. Parsea las tarjetas con `BeautifulSoup` y recorre las páginas siguientes.
+3. Si eBay devuelve `403` o cambia el marcado, muestra un aviso y omite esa fuente sin fingir resultados.
 
 ### Interfaz en Electron (`index.html`, `main.js`, `preload.js`)
 * `index.html` ofrece los campos de entrada (`*Producto`, `Código postal`, `Latitud`, `Longitud`) y el botón **Ejecutar app**.
-* `preload.js` expone los métodos de ejecución y lectura de salida (`botonExecute`, `readFromPy`).
-* `main.js` lanza el subproceso de Python y transmite eventos/salidas a la ventana.
+* `renderer.js` recoge el formulario, inicia la búsqueda y muestra su estado, resultados y errores.
+* `preload.js` expone una API mínima y segura mediante `contextBridge`.
+* `main.js` lanza Python mediante IPC y devuelve la salida del proceso a la interfaz.
 
 ---
 
@@ -99,8 +103,7 @@ Ejecuta el archivo **`Buscador de productos.bat`** en la raíz del proyecto para
 ### Instalación y ejecución manual
 ```bash
 # 1. Instalar dependencias de Python
-pip install --upgrade pip
-python -m pip install requests bs4 xlsxwriter selenium webdriver-manager
+python -m pip install -r requirements.txt
 
 # 2. Entrar en la carpeta Electron e iniciar la aplicación
 cd Electron
@@ -117,10 +120,13 @@ python "Electron\app.py" main "portatil" "29001" "36.7213" "-4.4214"
 
 ## 📌 7. Dificultades destacadas y estado actual
 
-* **Ausencia de APIs públicas gratuitas:** necesidad de construir los extractores desde cero y mantener selectores/etiquetas frente a cambios en las webs.
-* **Bloqueos anti-bot en eBay (`403 Forbidden`):** las peticiones directas con `requests` pueden recibir `403`; se ha añadido manejo de excepciones y comprobación de `soup is None` para evitar caídas y permitir que continúe el flujo.
-* **Cambios en la interfaz dinámica de Wallapop y generación del `.xlsx`:** los selectores de tarjetas/botones y la ruta de cierre/guardado del Excel requieren revisión periódica cuando Wallapop actualiza su frontend o al ejecutar desde distintas rutas de trabajo.
-* **Comunicación entre Electron y Python:** coordinación mediante subprocesos y métodos expuestos en `main.js` y `preload.js`.
+* **Bloqueos de eBay (`403 Forbidden`):** el HTML no está disponible en ese caso, por lo que `BeautifulSoup` no puede extraer anuncios. La aplicación lo indica y omite eBay.
+* **Cambios en la interfaz de eBay y Wallapop:** sus páginas pueden cambiar los selectores y el formato de los anuncios, por lo que la extracción requiere mantenimiento periódico.
+* **Bloqueos de Wallapop:** la aplicación muestra el aviso si Chrome no puede cargar la búsqueda; no intenta evadir controles de acceso.
+* **Cambios en Wallapop:** sus páginas son dinámicas y pueden cambiar los selectores o el formato de los anuncios, por lo que la extracción requiere mantenimiento periódico.
+* **Comunicación entre Electron y Python:** se realiza por IPC; la interfaz muestra el estado, los errores y la ruta del Excel.
+
+Las pruebas unitarias de los extractores se ejecutan con `python -m unittest discover -s Electron -p "test_*.py"`.
 
 ---
 

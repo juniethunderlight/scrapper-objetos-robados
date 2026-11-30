@@ -1,112 +1,108 @@
 import sys
+from urllib.parse import urlencode, urljoin
+
 import requests
-import re
-import xlsxwriter
-from bs4 import BeautifulSoup as b
+from bs4 import BeautifulSoup
 
-def montar_url(nombre_producto,codigo_postal):
 
-    url = 'https://www.ebay.es/sch/i.html?_nkw='+nombre_producto
-    if codigo_postal != "":  url = url + '&_stpos='+codigo_postal+'&LH_PrefLoc=99&_sadis=10&_fspt=1' #(a menos de 10km con Código postal 28001 (acompañando lo de arriba)
-    return url
+def montar_url(nombre_producto, codigo_postal):
+    params = {"_nkw": nombre_producto}
+    if codigo_postal:
+        params.update(
+            {
+                "_stpos": codigo_postal,
+                "LH_PrefLoc": "99",
+                "_sadis": "10",  # A menos de 10 km del código postal indicado.
+                "_fspt": "1",
+            }
+        )
+    return "https://www.ebay.es/sch/i.html?" + urlencode(params)
+
 
 def rescatar_contenido(url, headers):
     try:
-        html = requests.get(url, headers=headers, timeout=15)
-        html.raise_for_status()
-        return b(html.text, "html.parser")
-    except requests.exceptions.RequestException as err:
-        print(f"No se pudo cargar eBay ({err}). Se omite eBay.")
+        response = requests.get(url, headers=headers, timeout=15)
+        response.raise_for_status()
+    except requests.exceptions.RequestException as error:
+        print(f"No se pudo cargar eBay ({error}). Se omite eBay.", file=sys.stderr)
         return None
 
+    return BeautifulSoup(response.text, "html.parser")
 
-def limpiar_nombre_producto(nombre_producto):
-    nombre_producto = nombre_producto.replace("ñ", "n")
-    nombre_producto = nombre_producto.replace("á", "a")
-    nombre_producto = nombre_producto.replace("é", "e")
-    nombre_producto = nombre_producto.replace("í", "i")
-    nombre_producto = nombre_producto.replace("ó", "o")
-    nombre_producto = nombre_producto.replace("ú", "u")
-    nombre_producto = nombre_producto.replace("ü", "u")
-    nombre_producto = nombre_producto.replace("ç", "c")
-    nombre_producto = nombre_producto.encode("ascii", "ignore")
-    nombre_producto = nombre_producto.decode()
-    return nombre_producto
 
-def sacar_info_productos(soup, id_prod, workbook, worksheet, listaProductos): #NO QUITA LAS LÍNEAS DE "SHOP ON EBAY"
-    prods = soup.find(id="srp-river-results").findAll("li",{"class":"s-item s-item__pl-on-bottom"}) #Encontrar todas las tarjetas
-    for p in prods:
+def sacar_info_productos(soup, id_prod, workbook, worksheet, listaProductos):
+    if soup is None:
+        return id_prod, listaProductos
 
-        #DAR CON LOS PRODUCTOS
-        nombre_producto = p.find("div",{"class":"s-item__title"}).text
-        if nombre_producto is not None:
-             nombre_producto = limpiar_nombre_producto(nombre_producto)
-        #precio = p.find("span",{"class":"s-item__price"}).text
-        enlace = p.find("a", {"class":"s-item__link"}).get('href')
+    contenedor = soup.find(id="srp-river-results")
+    if contenedor is None:
+        print(
+            "eBay no devolvió el contenedor de resultados; la página pudo cambiar o bloquear la búsqueda.",
+            file=sys.stderr,
+        )
+        return id_prod, listaProductos
 
-        #HOJA
-        worksheet.write(id_prod,0,id_prod)
-        worksheet.write(id_prod,1,nombre_producto)
-        worksheet.write(id_prod,2,enlace)
+    # DAR CON LOS PRODUCTOS
+    for producto in contenedor.select("li.s-item"):
+        titulo = producto.select_one(".s-item__title")
+        enlace = producto.select_one("a.s-item__link")
+        nombre = titulo.get_text(" ", strip=True) if titulo else ""
+        url_producto = enlace.get("href") if enlace else None
 
-        #DICCIONARIO
-        listaProductos.update({id_prod : {nombre_producto:enlace}})
-        #listaProductos[id_prod] = nombre_producto
+        # DESCARTA LAS LÍNEAS "SHOP ON EBAY"
+        if not nombre or nombre.lower() == "shop on ebay" or not url_producto:
+            continue
 
-        #CONSOLA
-        #print(id_prod,"-",nombre_producto,"\n", enlace, "\n")
-        #print(id_prod, "-", nombre_producto,"-", enlace)
+        # HOJA
+        worksheet.write(id_prod, 0, id_prod)
+        worksheet.write(id_prod, 1, nombre)
+        worksheet.write(id_prod, 2, url_producto)
 
-        id_prod+=1
-
+        # DICCIONARIO
+        listaProductos[id_prod] = {nombre: url_producto}
+        id_prod += 1
 
     return id_prod, listaProductos
 
 
-def hallarEncabezado(soup):
-    resultadosTexto = soup.find("h1",{"class":"srp-controls__count-heading"})
-    print("------------------------",resultadosTexto.text,"------------------------")
-
 def siguientePagina(soup, url):
-    url2 = ""
-    try:    url2 = soup.find("a", {"class":"pagination__next icon-link"}).get('href')
-    except: url2 = url
-    return url2
+    if soup is None:
+        return None
+    enlace = soup.select_one('a[rel="next"], a.pagination__next, a.pagination__next.icon-link')
+    href = enlace.get("href") if enlace else None
+    return urljoin(url, href) if href else None
 
-def imprimir_diccionario(listaProductos):
-    for keys,values in listaProductos.items():
-        print(keys,values)
-
-#--------------------------------------------------------------------------------------------------#
 
 def main(nombre_producto, id_prod, workbook, worksheet, listaProductos, codigo_postal):
-
     #DECLARAR URL Y CABECERAS
     url = montar_url(nombre_producto, codigo_postal)
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.37 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
     }
 
+    visitadas = set()
     #BUCLE DE BÚSQUEDA
-    while True:
-
+    while url and url not in visitadas and len(visitadas) < 20:
+        visitadas.add(url)
         #GUARDAR LA PÁGINA COMO SOUP
         soup = rescatar_contenido(url, headers)
         if soup is None:
-            return id_prod, listaProductos
+            break
 
         #SACAR UNO A UNO LOS PRODUCTOS DE LA PÁGINA
-        id_prod, listaProductos = sacar_info_productos(soup, id_prod, workbook, worksheet, listaProductos)
-
+        id_prod, listaProductos = sacar_info_productos(
+            soup, id_prod, workbook, worksheet, listaProductos
+        )
         #IR A LA SIGUIENTE PÁGINA, SI EXISTE
-        url2 = siguientePagina(soup, url)
-        if url in url2:
-            break
-        else:
-            url = url2
+        url = siguientePagina(soup, url)
+
+    if len(visitadas) == 20 and url:
+        print("eBay: se alcanzó el límite de 20 páginas.", file=sys.stderr)
 
     #FINALIZAR
-    imprimir_diccionario(listaProductos)
     return id_prod, listaProductos

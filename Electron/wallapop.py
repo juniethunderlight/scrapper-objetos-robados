@@ -1,181 +1,139 @@
-import xlsxwriter
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.chrome.service import Service
-from webdriver_manager.chrome import ChromeDriverManager
-from time import sleep
-from selenium.common.exceptions import NoSuchElementException
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 import sys
+from time import sleep
+from urllib.parse import urlencode, urljoin
+
+from selenium import webdriver
+from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
 
 
 def configurar_opciones():
     options = webdriver.ChromeOptions()
-    options.add_experimental_option('excludeSwitches', ['enable-logging'])
+    options.add_experimental_option("excludeSwitches", ["enable-logging"])
     return options
+
 
 def cargar_desde_url(url):
     driver = webdriver.Chrome(options=configurar_opciones())
-    driver.get(url)
-    driver.maximize_window()
+    try:
+        driver.set_page_load_timeout(30)
+        driver.get(url)
+    except WebDriverException:
+        driver.quit()
+        raise
     return driver
 
+
 def pulsar_boton_terminos(driver):
-    try:
-        accept_terms_button = driver.find_element(By.XPATH, '/html/body/div[1]//div[1]/div[1]/div[2]/span[2]/a')
-        accept_terms_button.click()
-        return
-    except NoSuchElementException:
-        pass
+    buttons = driver.find_elements(By.ID, "onetrust-accept-btn-handler")
+    if buttons:
+        buttons[0].click()
 
-    try:
-        accept_terms_button = driver.find_element(By.ID, 'onetrust-accept-btn-handler')
-        if accept_terms_button is not None:
-            accept_terms_button.send_keys(Keys.RETURN)
-    except NoSuchElementException:
-        pass
 
-def pulsar_boton_entendido(driver):
-    try:
-        entendido_button = driver.find_element(By.CLASS_NAME, 'Tooltip__cta')
-        print(entendido_button)
-        if(entendido_button is not None):
-            entendido_button.click()
-    except NoSuchElementException:
-        pass
+def montar_url(nombre_producto, latitud, longitud):
+    params = {
+        "keywords": nombre_producto,
+        "longitude": longitud or "-3.69196",
+        "latitude": latitud or "40.41956",
+    }
+    return "https://es.wallapop.com/search?" + urlencode(params)
 
-def limpiar_nombre_producto(nombre_producto):
-    nombre_producto = nombre_producto.replace("ñ", "n")
-    nombre_producto = nombre_producto.replace("á", "a")
-    nombre_producto = nombre_producto.replace("é", "e")
-    nombre_producto = nombre_producto.replace("í", "i")
-    nombre_producto = nombre_producto.replace("ó", "o")
-    nombre_producto = nombre_producto.replace("ú", "u")
-    nombre_producto = nombre_producto.replace("ç", "c")
-    nombre_producto = nombre_producto.encode("ascii", "ignore")
-    nombre_producto = nombre_producto.decode()
-    return nombre_producto
 
-def retocar_nombre_producto(nombre_producto):
-    nombre_producto = nombre_producto.lower()
-    #QUITAR CARACTER
-    nombre_producto = nombre_producto.replace(",", "")
-    nombre_producto = nombre_producto.replace(";", "")
-    nombre_producto = nombre_producto.replace(".", "")
-    nombre_producto = nombre_producto.replace("/ ", "")
-    nombre_producto = nombre_producto.replace("+ ", "")
-    nombre_producto = nombre_producto.replace("!", "")
-    nombre_producto = nombre_producto.replace("¡", "")
-    nombre_producto = nombre_producto.replace(":", "")
-    nombre_producto = nombre_producto.replace("#", "")
-    #CAMBIAR POR GUIÓN
-    nombre_producto = nombre_producto.replace("@", "-")
-    nombre_producto = nombre_producto.replace("- ", "-")
-    nombre_producto = nombre_producto.replace("/", "-")
-    nombre_producto = nombre_producto.replace("+", "-")
-    nombre_producto = nombre_producto.replace(" ", "-")
-    return nombre_producto
+def _titulo_de_tarjeta(card):
+    for selector in ("h2", "h3", '[class*="title"]', '[class*="Title"]'):
+        titles = card.find_elements(By.CSS_SELECTOR, selector)
+        for title in titles:
+            text = title.text.strip()
+            if text:
+                return text
+
+    return (card.get_attribute("aria-label") or card.text).strip()
+
 
 def sacar_info_de_tarjeta(cards, id_prod, workbook, worksheet, listaProductos):
+    vistos = set()
     for card in cards:
+        href = card.get_attribute("href")
+        if not href:
+            continue
 
-        nombre_producto = card.find_element(By.CLASS_NAME, 'ItemCard__title').text
-        nombre_producto = limpiar_nombre_producto(nombre_producto)
-        nombre_producto_retocado = retocar_nombre_producto(nombre_producto)
+        enlace = urljoin("https://es.wallapop.com", href)
+        if "/item/" not in enlace or enlace in vistos:
+            continue
+        vistos.add(enlace)
 
-        enlace_a_foto = card.find_element(By.TAG_NAME, 'img').get_property("src")
-        codigo_numerico = enlace_a_foto[54:63] #96 caracteres total
+        nombre_producto = _titulo_de_tarjeta(card)
+        if not nombre_producto:
+            continue
 
-        enlace = 'https://es.wallapop.com/item/'+nombre_producto_retocado+'-'+codigo_numerico
-
-        #HOJA
-        worksheet.write(id_prod,0,id_prod)
-        worksheet.write(id_prod,1,nombre_producto)
-        worksheet.write(id_prod,2,enlace)
-
-        #PRINT
-        #print(id_prod, "-", nombre_producto,"\n", enlace, "\n")
-
-        #DICCIONARIO
-        listaProductos.update({id_prod : {nombre_producto:enlace} })
-        #listaProductos[id_prod] = nombre_producto
-
-        id_prod+=1
+        worksheet.write(id_prod, 0, id_prod)
+        worksheet.write(id_prod, 1, nombre_producto)
+        worksheet.write(id_prod, 2, enlace)
+        listaProductos[id_prod] = {nombre_producto: enlace}
+        id_prod += 1
 
     return id_prod, listaProductos
-
-def leer_tarjetas_pagina(driver, id_prod, workbook, worksheet, listaProductos):
-    #detectar las tarjetas y sacar toda la info
-    cards = driver.find_elements(By.CLASS_NAME,'ItemCardList__item')
-    id_prod, listaProductos = sacar_info_de_tarjeta(cards, id_prod, workbook, worksheet, listaProductos)
-    #espera final
-    return id_prod, listaProductos
-
-def pulsar_boton_mas(driver):
-    try:
-        btn = driver.find_element(By.ID, 'btn-load-more')
-        btn_ver_mas = btn.find_element(By.CLASS_NAME, 'btn.btn-primary')
-        btn_ver_mas.send_keys(Keys.RETURN)
-    except:
-        sleep(0.1)
-        #print("No hay botón de ver más")
 
 
 def scrollAbajo(driver):
-    i=0
-    last_height = driver.execute_script("return document.body.scrollHeight")
-    while True:
-        sleep(2)
+    altura_anterior = -1
+    tarjetas_anteriores = -1
+    vueltas_estables = 0
+
+    for _ in range(50):
         driver.execute_script("window.scrollTo(0, document.body.scrollHeight)")
-        new_height = driver.execute_script("return document.body.scrollHeight")
-        #print(new_height)
-        if new_height == last_height:
-            #print("fin")
-            break
-        last_height = new_height
+        sleep(1)
+        altura = driver.execute_script("return document.body.scrollHeight")
+        cantidad = len(driver.find_elements(By.CSS_SELECTOR, 'a[href*="/item/"]'))
 
-def imprimir_diccionario(listaProductos):
-    for keys,values in listaProductos.items():
-        print(keys,values)
+        if altura == altura_anterior and cantidad == tarjetas_anteriores:
+            vueltas_estables += 1
+            if vueltas_estables >= 3:
+                return
+        else:
+            vueltas_estables = 0
 
-def montar_url(nombre_producto, latitud, longitud):
+        altura_anterior = altura
+        tarjetas_anteriores = cantidad
 
-    url ='https://es.wallapop.com/app/search?keywords='+nombre_producto
+    print("Wallapop: se alcanzó el límite de desplazamiento.", file=sys.stderr)
 
-    if longitud != "":  url = url + '&longitude='+longitud
-    else :              url = url + '&longitude=-3.69196'
-
-    if latitud != "":   url = url + '&latitude='+latitud
-    else:               url = url + '&latitude=40.41956'
-
-    return url
-
-#----------------------------------------------------------------
 
 def main(nombre_producto, id_prod, workbook, worksheet, listaProductos, latitud, longitud):
-
-    #DECLARAR URL
     url = montar_url(nombre_producto, latitud, longitud)
-
-    #CARGAR NAVEGADOR
     driver = cargar_desde_url(url)
-    sleep(5)
 
-    #PULSAR BOTONES DE ACCIÓN
-    pulsar_boton_terminos(driver)
-    sleep(5)
-    pulsar_boton_entendido(driver)
-    pulsar_boton_mas(driver)
+    try:
+        texto_pagina = driver.find_element(By.TAG_NAME, "body").text
+        if "403 ERROR" in texto_pagina:
+            raise WebDriverException(
+                "Wallapop ha bloqueado la solicitud (HTTP 403); no se intentará sortear el bloqueo."
+            )
 
-    #CARGAR TODOS LOS PRODUCTOS (SCROLL)
-    scrollAbajo(driver)
+        try:
+            WebDriverWait(driver, 15).until(
+                lambda browser: browser.find_elements(By.CSS_SELECTOR, 'a[href*="/item/"]')
+                or "403 ERROR" in browser.find_element(By.TAG_NAME, "body").text
+            )
+        except TimeoutException:
+            print(
+                "Wallapop no mostró anuncios; la página puede haber cambiado o no tener resultados.",
+                file=sys.stderr,
+            )
 
-    #LEER TODOS LOS PRODUCTOS
-    id_prod, listaProductos = leer_tarjetas_pagina(driver, id_prod, workbook, worksheet, listaProductos)
-    sleep(10)
+        texto_pagina = driver.find_element(By.TAG_NAME, "body").text
+        if "403 ERROR" in texto_pagina:
+            raise WebDriverException(
+                "Wallapop ha bloqueado la solicitud (HTTP 403); no se intentará sortear el bloqueo."
+            )
 
-    #TERMINAR
-    imprimir_diccionario(listaProductos)
-    return id_prod, listaProductos
+        pulsar_boton_terminos(driver)
+        scrollAbajo(driver)
+        cards = driver.find_elements(By.CSS_SELECTOR, 'a[href*="/item/"]')
+        id_prod, listaProductos = sacar_info_de_tarjeta(
+            cards, id_prod, workbook, worksheet, listaProductos
+        )
+        return id_prod, listaProductos
+    finally:
+        driver.quit()
