@@ -1,0 +1,41 @@
+<!--index.html-->
+
+<!DOCTYPE html>
+<html>
+  <head>
+
+    <meta charset="UTF-8">
+    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <meta http-equiv="X-Content-Security-Policy" content="default-src 'self'; script-src 'self'">
+    <script preload="preload.js"></script>
+    <script main="main.js"></script>
+    <title>Buscador de productos</title>
+
+
+  </head>
+
+  <body>
+    <h1>Buscador de productos</h1>
+      <div>
+        <input type="text" name="productoBuscado" placeholder="*Producto (ej:flexo pez)">
+      </div>
+
+      <div>
+        <input type="text" name="codigoPostal" placeholder="Código postal (ej:28001)">
+      </div>
+
+      <div>
+        <input type="text" name="latitud" placeholder="Latitud (ej:40.41956)">
+      </div>
+
+      <div>
+        <input type="text" name="longitud" placeholder="Longitud (ej:-3.69196)">
+      </div>
+
+      <div>
+        <button class="execute">Ejecutar app</button>
+      </div>
+
+  </body>
+</html>

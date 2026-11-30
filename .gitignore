@@ -1,0 +1,17 @@
+# Python y caché
+__pycache__/
+Electron/__pycache__/
+*.py[cod]
+.wdm/
+venv/
+.venv/
+
+# Editor y sistema Windows
+Electron/.vs/
+.vscode/
+desktop.ini
+*.xlsx
+
+# Dependencias de Node / Electron
+Electron/node_modules/*
+node_modules/
